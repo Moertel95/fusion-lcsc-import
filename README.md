@@ -1,5 +1,7 @@
 # LCSC Import for Autodesk Fusion
 
+**English** | [Русский](README.ru.md)
+
 A Fusion add-in that imports parts from [LCSC](https://www.lcsc.com) / EasyEDA by part number:
 schematic symbol, footprint and 3D model, straight into a Fusion Electronics library.
 
@@ -30,10 +32,10 @@ so this library has to live in your Fusion project.
 2. Click **New Folder** and name it **`LCSC`**.
 3. Inside the `LCSC` folder create another folder named **`CAD`**. All 3D models will be saved here.
 4. In the palette import any part (e.g. `C2040`). The add-in creates `library/LCSC_import.lbr` on your disk.
-5. Press **3D** on the part's card. Fusion opens the library and the 3D package generator.
-6. When Fusion asks where to save:
-   - the **library** → save it into `Default Project / LCSC` with the name **`LCSC`**;
-   - the **3D model** → save it into `Default Project / LCSC / CAD`.
+5. Press **3D** on the part's card. Fusion opens the library (an *Untitled* tab) and the 3D package generator.
+6. Save:
+   - the **3D model** → into `Default Project / LCSC / CAD`;
+   - the **library** (the *Untitled* tab) → **Save** into `Default Project / LCSC` with the name **`LCSC`**.
 
 Final layout:
 ```
