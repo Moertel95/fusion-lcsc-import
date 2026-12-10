@@ -1,0 +1,81 @@
+# LCSC Import for Autodesk Fusion
+
+A Fusion add-in that imports parts from [LCSC](https://www.lcsc.com) / EasyEDA by part number:
+schematic symbol, footprint and 3D model, straight into a Fusion Electronics library.
+
+Type `C2040`, press **Import**, and the part is in your library and (optionally) placed in the open schematic.
+
+## Features
+- Symbol, footprint and STEP model from LCSC/EasyEDA in one click
+- Multi-unit symbols (FPGAs, multi-gate parts)
+- Re-importing a part only updates it if something changed (`NEW` / `UPDATED` / `UNCHANGED`)
+- One-click 3D: imports the STEP into Fusion's 3D package generator and attaches it to the footprint
+- Docked palette that stays open while you switch between schematic and board
+- Attributes for BOM: `LCSC`, `MPN`, `MANUFACTURER`, `DATASHEET`
+
+## Install
+1. Download or clone this repository: `git clone https://github.com/Moertel95/fusion-lcsc-import LCSC_Import` 
+   Fusion requires the folder name to match the add-in, so if you download the ZIP, rename the extracted folder to `LCSC_Import`.
+2. In Fusion press **Shift+S** → **Add-Ins** tab → **+** → *Script or add-in from device* → select the `LCSC_Import` folder.
+3. Select **LCSC_Import** → **Run**, and tick **Run on Startup**.
+
+The **LCSC Import** palette docks on the right. If you close it, reopen it from **Utilities → Add-Ins → LCSC Import**.
+No Python install is needed; dependencies are bundled in `lib/`.
+
+## One-time setup: the LCSC library in Fusion
+The add-in keeps all parts in one cloud library named **LCSC**. Fusion stores 3D models in the cloud,
+so this library has to live in your Fusion project.
+
+1. Open the **Data Panel** and go to **Default Project**.
+2. Click **New Folder** and name it **`LCSC`**.
+3. Inside the `LCSC` folder create another folder named **`CAD`**. All 3D models will be saved here.
+4. In the palette import any part (e.g. `C2040`). The add-in creates `library/LCSC_import.lbr` on your disk.
+5. Press **3D** on the part's card. Fusion opens the library and the 3D package generator.
+6. When Fusion asks where to save:
+   - the **library** → save it into `Default Project / LCSC` with the name **`LCSC`**;
+   - the **3D model** → save it into `Default Project / LCSC / CAD`.
+
+Final layout:
+```
+Default Project
+└── LCSC
+    ├── LCSC        ← the library (symbols, footprints, links to 3D models)
+    └── CAD
+        ├── LQFN-56_L7.0-W7.0-P0.4-EP
+        ├── CONN-TH_XT30PW-M
+        └── ...     ← one 3D model per package
+```
+The add-in remembers this library after you save it once and uses it from then on.
+
+## Daily use
+1. **Open the `LCSC` library** from the Data Panel (keep it open in a tab while you work).
+2. Type one or more LCSC numbers (`C2040 C25804`) → **Import**.
+   The part is added to the `LCSC` library automatically.
+3. **3D** button on a card: attach the 3D model. Save the model into `LCSC / CAD`;
+   the library is saved for you.
+4. **Place** button: put the part into the open schematic.
+
+### Parts placed before their library update
+A schematic only sees the version of the `LCSC` library it loaded. A part imported in the same session
+is placed from the local file `LCSC_import` and has no 3D model on the board. To fix:
+**Swap Libraries** → `LCSC_import` → `LCSC`.
+
+## Files
+| Path | What it is |
+|---|---|
+| `LCSC_Import.py` | the add-in (palette, Fusion integration) |
+| `lcsc_convert.py` | EasyEDA → Eagle `.lbr` converter (also usable from the command line) |
+| `palette.html` | the palette UI |
+| `library/` | created at runtime: local staging library, downloaded STEP files, logs |
+| `lib/` | bundled dependencies |
+
+## Known limitations
+- Polygon SMD pads are imported as their bounding rectangle.
+- Slotted holes are drilled round; add milling by hand.
+- Bezier curves in symbols are approximated with straight lines.
+- If a 3D model sits wrong on the footprint, fix it in the 3D package editor.
+
+## Credits & license
+EasyEDA data parsing by [easyeda2kicad](https://github.com/uPesy/easyeda2kicad.py) (AGPL-3.0), bundled in `lib/`.
+Because of this, the add-in is distributed under **AGPL-3.0** as well.
+Inspired by [kicad-lcsc-manager](https://github.com/hulryung/kicad-lcsc-manager).

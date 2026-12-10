@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #1e2227; --panel: #262b31; --card: #2d333a; --line: #3a4149;
+    --text: #e6e9ec; --muted: #8b949e; --accent: #0696d7; --accent2: #26b5f5;
+    --ok: #3fb950; --warn: #d29922; --err: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px "Segoe UI", system-ui, sans-serif;
+         display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 14px 14px 10px; background: linear-gradient(135deg, #0b3a55, #1e2227 70%);
+           border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .logo { width: 30px; height: 30px; border-radius: 7px; background: var(--accent); display: grid; place-items: center;
+          font-weight: 700; font-size: 12px; box-shadow: 0 0 14px rgba(6,150,215,.5); }
+  .brand h1 { font-size: 15px; margin: 0; letter-spacing: .3px; }
+  .brand small { color: var(--muted); display: block; font-size: 11px; }
+  .search { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+            transition: border-color .15s, box-shadow .15s; }
+  .search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(6,150,215,.25); }
+  .search input { flex: 1; background: transparent; border: 0; outline: 0; color: var(--text); padding: 9px 10px;
+                  font: 14px Consolas, monospace; min-width: 0; }
+  .search button { border: 0; background: var(--accent); color: #fff; padding: 0 14px; font-weight: 600; cursor: pointer; }
+  .search button:hover { background: var(--accent2); }
+  .search button:disabled { background: #44505c; cursor: wait; }
+  .opts { display: flex; justify-content: space-between; align-items: center; margin-top: 9px; color: var(--muted); font-size: 12px; }
+  .toggle { display: flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; }
+  .toggle input { display: none; }
+  .sw { width: 30px; height: 16px; border-radius: 8px; background: #44505c; position: relative; transition: .2s; }
+  .sw::after { content: ""; position: absolute; width: 12px; height: 12px; border-radius: 50%; background: #fff; top: 2px; left: 2px; transition: .2s; }
+  .toggle input:checked + .sw { background: var(--accent); }
+  .toggle input:checked + .sw::after { left: 16px; }
+  .link { color: var(--accent2); cursor: pointer; }
+  .link:hover { text-decoration: underline; }
+  nav { display: flex; border-bottom: 1px solid var(--line); background: var(--panel); }
+  nav button { flex: 1; background: none; border: 0; color: var(--muted); padding: 9px; cursor: pointer; font-size: 12px;
+               border-bottom: 2px solid transparent; }
+  nav button.active { color: var(--text); border-bottom-color: var(--accent); }
+  nav .count { background: var(--line); border-radius: 9px; padding: 0 6px; margin-left: 4px; font-size: 11px; }
+  main { flex: 1; overflow: auto; padding: 10px; }
+  .filter { width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--text); border-radius: 6px;
+            padding: 6px 8px; margin-bottom: 8px; outline: 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 7px;
+          padding: 9px 10px; margin-bottom: 8px; animation: in .25s ease-out; }
+  .card.err { border-left-color: var(--err); }
+  @keyframes in { from { opacity: 0; transform: translateY(-6px); } }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .id { font: 11px Consolas, monospace; color: var(--accent2); cursor: pointer; }
+  .meta { color: var(--muted); font-size: 11px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badges .place:first-of-type { margin-left: auto; }
+  .badges { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 7px; align-items: center; }
+  .b { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; letter-spacing: .4px; text-transform: uppercase; }
+  .b.new { background: rgba(63,185,80,.15); color: var(--ok); }
+  .b.updated { background: rgba(210,153,34,.15); color: var(--warn); }
+  .b.unchanged, .b.off { background: rgba(139,148,158,.15); color: var(--muted); }
+  .b.on { background: rgba(6,150,215,.18); color: var(--accent2); }
+  .b.bad { background: rgba(248,81,73,.15); color: var(--err); }
+  .place { margin-left: 4px; background: transparent; border: 1px solid var(--line); color: var(--text); border-radius: 5px;
+           padding: 3px 9px; font-size: 11px; cursor: pointer; }
+  .place:hover { border-color: var(--accent); color: var(--accent2); }
+  .errtxt { color: var(--err); font-size: 12px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+  .empty { text-align: center; color: var(--muted); margin-top: 40px; line-height: 1.6; }
+  .empty b { display: block; font-size: 28px; color: var(--line); }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent2);
+          border-radius: 50%; animation: r .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  #toast { position: fixed; left: 10px; right: 10px; bottom: 10px; background: var(--card); border: 1px solid var(--line);
+           border-radius: 7px; padding: 8px 10px; font-size: 12px; opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; }
+  #toast.show { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">LC</div>
+    <div><h1>LCSC Import</h1><small>Symbol · Footprint · 3D model</small></div>
+  </div>
+  <div class="search">
+    <input id="ids" placeholder="C2040  C25804" autofocus spellcheck="false">
+    <button id="go">Import</button>
+  </div>
+  <div class="opts">
+    <label class="toggle"><input type="checkbox" id="place" checked><span class="sw"></span>Place in schematic</label>
+    <span><span class="link" id="diag" title="Dump Fusion Electronics API info">Diagnostics</span> · <span class="link" id="folder">Open library folder</span></span>
+  </div>
+</header>
+<nav>
+  <button class="active" data-tab="recent">Recent</button>
+  <button data-tab="library">Library <span class="count" id="libcount">0</span></button>
+</nav>
+<main id="main"></main>
+<div id="toast"></div>
+<script>
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  let tab = "recent", recent = [], library = [], busy = "";
+
+  // newer Fusion returns a Promise, older returns the string directly
+  const send = (action, data) => Promise.resolve(adsk.fusionSendData(action, JSON.stringify(data || {})))
+    .then(r => JSON.parse(r || "{}"));
+
+  function toast(msg) {
+    const t = $("toast"); t.textContent = msg; t.classList.add("show");
+    clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3500);
+  }
+
+  function card(p, isLib) {
+    if (p.error) return `<div class="card err"><div class="top"><span class="name">${esc(p.id)}</span></div>
+      <div class="errtxt">${esc(p.error)}</div></div>`;
+    const badges = [
+      !isLib && `<span class="b ${p.status}">${p.status}</span>`,
+      `<span class="b ${p.step ? "on" : "off"}">${p.step ? "3D" : "no 3D"}</span>`,
+      p.cloud === true && `<span class="b on">cloud</span>`,
+      p.cloud === false && `<span class="b bad" title="${esc(p.cloudMsg)}">not in cloud</span>`,
+      p.placed === true && `<span class="b on">placed</span>`,
+      p.placed === false && `<span class="b bad" title="${esc(p.placeMsg)}">not placed</span>`,
+    ].filter(Boolean).join("");
+    return `<div class="card"><div class="top"><span class="name" title="${esc(p.name)}">${esc(p.name)}</span>
+      <span class="id" data-url="${esc(p.id)}" title="Open on lcsc.com">${esc(p.id)}</span></div>
+      <div class="meta">${esc([p.manufacturer, p.mpn].filter(Boolean).join(" · ") || "—")}</div>
+      <div class="meta">${esc(p.package)}</div>
+      <div class="badges">${badges}${p.step ? `<button class="place" data-pkg="${esc(p.package)}" title="Attach STEP model to the footprint">3D</button>` : ""}<button class="place" data-name="${esc(p.name)}">Place</button></div>
+      ${p.cloud === false ? `<div class="errtxt">${esc(p.cloudMsg)}</div>` : ""}
+      ${p.placed === false ? `<div class="errtxt">${esc(p.placeMsg)}</div>` : ""}</div>`;
+  }
+
+  function render() {
+    $("libcount").textContent = library.length;
+    const m = $("main");
+    if (tab === "recent") {
+      const spinner = busy ? `<div class="card"><span class="spin"></span>Downloading ${esc(busy)}…</div>` : "";
+      m.innerHTML = spinner + (recent.length || busy ? recent.map(p => card(p)).join("") :
+        `<div class="empty"><b>⌁</b>Enter an LCSC part number<br>e.g. <span class="link" data-try="C2040">C2040</span></div>`);
+    } else {
+      const q = ($("filter")?.value || "").toLowerCase();
+      const list = library.filter(p => JSON.stringify(p).toLowerCase().includes(q)).reverse();
+      m.innerHTML = `<input class="filter" id="filter" placeholder="Filter library…" value="${esc(q)}">` +
+        (list.length ? list.map(p => card(p, true)).join("") : `<div class="empty">No parts yet</div>`);
+      const f = $("filter"); f.oninput = render; f.focus(); f.setSelectionRange(q.length, q.length);
+    }
+  }
+
+  function refreshLibrary() {
+    return send("list").then(r => { library = r.parts || []; render(); });
+  }
+
+  function doImport() {
+    const ids = $("ids").value.trim();
+    if (!ids || busy) return;
+    busy = ids; $("go").disabled = true; tab = "recent"; setTab(); render();
+    // setTimeout lets the spinner render before Fusion blocks on the download
+    setTimeout(() => send("import", { ids, place: $("place").checked }).then(r => {
+      if (r.error) toast(r.error);
+      recent = (r.results || []).concat(recent).slice(0, 30);
+      $("ids").value = "";
+    }).catch(e => toast("Error: " + e)).finally(() => {
+      busy = ""; $("go").disabled = false; $("ids").focus(); refreshLibrary();
+    }), 50);
+  }
+
+  function setTab() {
+    document.querySelectorAll("nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+  }
+
+  $("go").onclick = doImport;
+  $("ids").onkeydown = e => { if (e.key === "Enter") doImport(); };
+  $("folder").onclick = () => send("open_folder");
+  $("diag").onclick = () => send("diag").then(r => toast(r.error || r.msg));
+  document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.tab; setTab(); render(); });
+  $("main").onclick = e => {
+    const t = e.target;
+    if (t.dataset.name) send("place", { name: t.dataset.name }).then(r => toast(r.error || r.msg));
+    if (t.dataset.pkg) { toast("Building 3D package…"); setTimeout(() => send("attach3d", { package: t.dataset.pkg }).then(r => toast(r.error || r.msg)), 50); }
+    if (t.dataset.url) send("open_url", { url: `https://www.lcsc.com/product-detail/${t.dataset.url}.html` });
+    if (t.dataset.try) { $("ids").value = t.dataset.try; doImport(); }
+  };
+  window.fusionJavaScriptHandler = { handle: () => "OK" };
+  render();
+  // adsk bridge is injected after load in some Fusion builds
+  (function waitBridge(n) {
+    if (window.adsk && adsk.fusionSendData) refreshLibrary().catch(() => {});
+    else if (n > 0) setTimeout(() => waitBridge(n - 1), 200);
+  })(25);
+</script>
+</body>
+</html>

@@ -1,0 +1,384 @@
+"""Fusion add-in: docked palette "LCSC Import" - type an LCSC number, press Import."""
+import json
+import os
+import sys
+import traceback
+from pathlib import Path
+
+import adsk.core
+
+HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE / "lib"))  # vendored easyeda2kicad + certifi
+sys.path.insert(0, str(HERE))
+
+PALETTE_ID = "lcsc2fusion_palette"
+CMD_ID = "lcsc2fusion_show"
+OUT_DIR = HERE / "library"
+LOCAL_LIB = OUT_DIR / "LCSC_import.lbr"  # staging file; must not be named like the cloud library
+CLOUD_LIB = "LCSC"  # fallback name; the real cloud library is remembered on save (cloud.json)
+if (OUT_DIR / "LCSC.lbr").exists() and not LOCAL_LIB.exists():
+    os.replace(OUT_DIR / "LCSC.lbr", LOCAL_LIB)
+
+_handlers = []  # Fusion drops handlers that aren't referenced
+_app_events = []  # app-level subscriptions, removed in stop() so a re-run doesn't double them
+_pushed = set()  # pushed to the cloud this session: open designs can't see them yet (ADD crashes Fusion)
+_user_closed = False  # palette stays up across workspace switches unless the user closed it
+
+
+def _app():
+    return adsk.core.Application.get()
+
+
+def _conv():
+    import importlib
+    import lcsc_convert as conv
+    importlib.reload(conv)  # Stop/Run keeps old modules cached in Fusion's Python
+    return conv
+
+
+def do_import(ids):
+    conv = _conv()
+    from easyeda2kicad.easyeda.easyeda_api import EasyedaApi
+
+    OUT_DIR.mkdir(exist_ok=True)
+    api = EasyedaApi()
+    results = []
+    for raw in ids:
+        lcsc_id = raw.strip().upper()
+        if not lcsc_id:
+            continue
+        if not lcsc_id.startswith("C") or not lcsc_id[1:].isdigit():
+            results.append({"id": raw, "error": "LCSC number must look like C12345"})
+            continue
+        try:
+            results.append(conv.import_part(lcsc_id, OUT_DIR, api))
+        except Exception as e:
+            results.append({"id": lcsc_id, "error": str(e)})
+    return results
+
+
+def place(dev, offset=0):
+    """Places a device into the open schematic. Returns (ok, message)."""
+    import adsk.electron
+
+    sch = adsk.electron.Schematic.cast(_app().activeProduct)
+    if not sch:
+        return False, "Open a schematic to place parts"
+    # shortcut: parts land side by side near the origin; user moves them afterwards
+    xy = f"R0 ({offset * 0.5} 0)"
+    local = [f"USE '{LOCAL_LIB.as_posix()}';", f"ADD '{dev}@{LOCAL_LIB.stem}' {xy};"]
+    doc = cloud_lib_doc(activate=False)
+    lib = doc and adsk.electron.LibraryDocument.cast(doc).library
+    attempts = [local]
+    if lib and lib.deviceSets.itemByName(dev) and dev not in _pushed:  # cloud copy carries the 3D model
+        name = json.loads(CLOUD_CACHE.read_text()).get("name", CLOUD_LIB)
+        attempts.insert(0, [f"ADD '{dev}@{name}' {xy};"])
+    script = attempts[0]
+    if not hasattr(sch, "createCommandInput"):
+        # older Fusion builds lack the scripting API; try the hidden Electronics text command
+        try:
+            _app().executeTextCommand('Electron.run "' + " ".join(script) + '"')
+            return True, "Placed in schematic"
+        except Exception as e:
+            return False, f"This Fusion build can't place parts from scripts ({e}). Update Fusion or use Library Manager > Place."
+    for script in attempts:
+        cmd = sch.createCommandInput()
+        cmd.addRange(script)
+        res = sch.executeCommands(cmd)
+        if res.success:
+            # shortcut: a design keeps the cloud library version it first used; new parts then come
+            # from the local file (no 3D) until the user runs Library > Update in the design
+            src = "cloud library" if script is not local else "local file (no 3D - run Library > Update)"
+            return True, f"Placed from {src}"
+        log3d(f"place {script}: " + "; ".join(res.messages.item(k).text for k in range(res.messages.count)))
+    return False, "Place failed: " + "; ".join(res.messages.item(k).text for k in range(res.messages.count))
+
+
+CLOUD_CACHE = OUT_DIR / "cloud.json"
+
+
+def _cached_cloud_ids():
+    try:
+        c = json.loads(CLOUD_CACHE.read_text())
+        return c.get("ids") or [c["id"]]
+    except Exception:
+        return []
+
+
+def remember_if_ours(doc):
+    """Called on every save: a library holding our imported parts becomes 'the' cloud library."""
+    import adsk.electron
+    ldoc = adsk.electron.LibraryDocument.cast(doc)
+    if not ldoc or not doc.dataFile:
+        return
+    ours = {p["name"] for p in _conv().list_parts(OUT_DIR)}
+    sets = ldoc.library.deviceSets
+    if any(sets.item(i).name in ours for i in range(sets.count)):
+        df = doc.dataFile
+        # library DataFiles report a local cache path as .id; keep every handle and try them in turn
+        ids = [x for x in (getattr(df, "versionId", None), getattr(df, "id", None)) if x]
+        CLOUD_CACHE.write_text(json.dumps({"id": ids[0], "ids": ids, "name": df.name}))
+
+
+def cloud_lib_doc(activate):
+    """The remembered cloud library, if it is open in Fusion. Never searches the cloud:
+    Data API calls from a palette event block Fusion's UI thread (froze Fusion for minutes)."""
+    import adsk.electron
+    app = _app()
+    ids = _cached_cloud_ids()
+    if not ids:
+        return None
+    name = json.loads(CLOUD_CACHE.read_text()).get("name", CLOUD_LIB)
+    for i in range(app.documents.count):
+        d = app.documents.item(i)
+        if not (d.isSaved and adsk.electron.LibraryDocument.cast(d)):
+            continue
+        df = d.dataFile
+        if {getattr(df, "versionId", None), getattr(df, "id", None)} & set(ids) or df.name == name:
+            if activate:
+                d.activate()
+            return d
+    return None
+
+
+def push_to_cloud(results):
+    """Copy freshly imported devices from the staging .lbr into the cloud library and save it."""
+    import adsk.electron
+    app = _app()
+    prev = app.activeDocument
+    doc = cloud_lib_doc(activate=True)
+    if not doc:
+        return "Open your LCSC library in Fusion (Data panel), then import again"
+    lib = adsk.electron.Library.cast(app.activeProduct)
+    # unchanged parts already in the cloud stay untouched so their 3D binding survives
+    devices = [r["name"] for r in results
+               if r["status"] != "unchanged" or not lib.deviceSets.itemByName(r["name"])]
+    if not devices:
+        if prev and prev.isValid:
+            prev.activate()
+        return None
+    cmd = lib.createCommandInput()
+    cmd.stopOnError = False
+    cmd.rollbackOnError = False
+    cmd.addRange(["SET CONFIRM YES;", f"USE '{LOCAL_LIB.as_posix()}';"] +
+                 [f"COPY '{d}.dev@{LOCAL_LIB.stem}';" for d in devices])
+    res = lib.executeCommands(cmd)
+    msgs = "; ".join(res.messages.item(k).text for k in range(res.messages.count))
+    if res.success:
+        _pushed.update(devices)
+    log3d(f"push {devices}: success={res.success} msgs={msgs!r} now in cloud="
+          f"{[d for d in devices if lib.deviceSets.itemByName(d)]}")
+    doc.save("LCSC Import: " + ", ".join(devices))
+    if prev and prev.isValid:
+        prev.activate()
+    return None if res.success else f"Copy to cloud library: {msgs}"
+
+
+def log3d(msg):
+    with open(OUT_DIR / "attach3d.log", "a", encoding="utf-8") as fh:
+        fh.write(msg + "\n")
+
+
+def attach_3d(pkg):
+    """Experimental: Fusion 3D package generator + STEP import, then FINISH (Fusion asks where to save)."""
+    import adsk.fusion
+
+    app = _app()
+    step = OUT_DIR / "3d" / f"{pkg}.step"
+    if not step.exists():
+        return False, "No STEP model for this package"
+    import adsk.electron
+    if not cloud_lib_doc(activate=True) and not _cached_cloud_ids():
+        # no cloud library yet: open the staging file with EAGLE's OPEN command
+        try:
+            app.executeTextCommand(f"Electron.run \"OPEN '{LOCAL_LIB.as_posix()}'\"")
+        except Exception as e:
+            log3d(f"OPEN failed: {e}")
+    if not adsk.electron.Library.cast(app.activeProduct):
+        return False, "Open your LCSC library in Fusion (Data panel) and press 3D again"
+    lbr = _conv().single_package_lbr(OUT_DIR, pkg)
+    log3d(f"=== {pkg}  docs before: {[d.name for d in app.documents]}")
+    out = app.executeTextCommand(f"Electron.Create3DPackage {lbr.as_posix()}")
+    log3d(f"Create3DPackage -> {out!r}; active={app.activeDocument.name} product={type(app.activeProduct).__name__}")
+    design = adsk.fusion.Design.cast(app.activeProduct)
+    if not design:
+        return False, "3D package generator did not open (see library/attach3d.log)"
+    root = design.rootComponent
+    im = app.importManager
+    im.importToTarget(im.createSTEPImportOptions(str(step)), root)
+    occ = root.occurrences.item(root.occurrences.count - 1)
+    bb = occ.boundingBox
+    ext = [bb.maxPoint.x - bb.minPoint.x, bb.maxPoint.y - bb.minPoint.y, bb.maxPoint.z - bb.minPoint.z]
+    log3d(f"imported {occ.name}, extents cm={ext}")
+    # shortcut: parts are flatter than wide, so if Y is the thinnest axis the STEP came in Y-up; rotate to Z-up.
+    if ext[1] < ext[2] and ext[1] < ext[0]:
+        m = adsk.core.Matrix3D.create()
+        m.setToRotation(1.5707963, adsk.core.Vector3D.create(1, 0, 0), adsk.core.Point3D.create(0, 0, 0))
+        occ.transform2 = m
+        log3d("rotated +90 about X")
+    stop = app.userInterface.commandDefinitions.itemById("Package3DStop")
+    if not stop:
+        return False, "Imported, but FINISH command not found - press Finish manually"
+    stop.execute()
+    log3d(f"FINISH executed; docs after: {[d.name for d in app.documents]}")
+    return True, "3D model attached - check alignment, then save when Fusion asks"
+
+
+def dump_api():
+    """Writes what adsk.electron offers in this Fusion build (3D package API is preview and varies)."""
+    import adsk.electron as el
+    app = _app()
+    out = [f"Fusion {app.version}", f"activeProduct: {type(app.activeProduct).__name__}"]
+    for name in sorted(dir(el)):
+        obj = getattr(el, name)
+        if isinstance(obj, type):
+            out.append(f"{name}: " + ", ".join(m for m in dir(obj) if not m.startswith("_")))
+    for cmd in ("Electron.help", "TextCommands.List"):
+        try:
+            txt = app.executeTextCommand(cmd)
+            out.append(f"--- {cmd}\n" + "\n".join(l for l in txt.splitlines() if "lectron" in l or "ecad" in l.lower() or "3d" in l.lower()))
+        except Exception as e:
+            out.append(f"--- {cmd}: {e}")
+    path = OUT_DIR / "api_dump.txt"
+    OUT_DIR.mkdir(exist_ok=True)
+    path.write_text("\n".join(out), encoding="utf-8")
+    return f"Saved {path.name}"
+
+
+def open_folder(path):
+    path.mkdir(exist_ok=True)
+    os.startfile(str(path)) if sys.platform == "win32" else os.system(f'open "{path}"')
+
+
+class PaletteHandler(adsk.core.HTMLEventHandler):
+    def notify(self, args):
+        try:
+            data = json.loads(args.data or "{}")
+            if args.action == "import":
+                results = do_import(data.get("ids", "").replace(",", " ").split())
+                ok = [r for r in results if "error" not in r]
+                if ok and _cached_cloud_ids():
+                    try:
+                        err = push_to_cloud(ok)
+                    except Exception:
+                        err = traceback.format_exc()
+                    for r in ok:
+                        r["cloud"], r["cloudMsg"] = err is None, err
+                if data.get("place"):
+                    for i, r in enumerate(x for x in results if "error" not in x):
+                        r["placed"], r["placeMsg"] = place(r["name"], i)
+                args.returnData = json.dumps({"results": results})
+            elif args.action == "place":
+                ok, msg = place(data["name"])
+                args.returnData = json.dumps({"ok": ok, "msg": msg})
+            elif args.action == "list":
+                args.returnData = json.dumps({"parts": _conv().list_parts(OUT_DIR)})
+            elif args.action == "attach3d":
+                try:
+                    ok, msg = attach_3d(data["package"])
+                except Exception:
+                    log3d(traceback.format_exc())
+                    ok, msg = False, "Attach failed, see library/attach3d.log"
+                args.returnData = json.dumps({"ok": ok, "msg": msg})
+            elif args.action == "diag":
+                args.returnData = json.dumps({"msg": dump_api()})
+            elif args.action == "open_folder":
+                open_folder(OUT_DIR)
+                args.returnData = "{}"
+            elif args.action == "open_url":
+                import webbrowser
+                webbrowser.open(data["url"])
+                args.returnData = "{}"
+        except Exception:
+            args.returnData = json.dumps({"error": traceback.format_exc()})
+
+
+class ClosedHandler(adsk.core.UserInterfaceGeneralEventHandler):
+    def notify(self, args):
+        global _user_closed
+        _user_closed = True
+
+
+class WorkspaceHandler(adsk.core.WorkspaceEventHandler):
+    def notify(self, args):
+        if not _user_closed:
+            show_palette()
+
+
+class DocumentHandler(adsk.core.DocumentEventHandler):
+    def notify(self, args):
+        if not _user_closed:
+            show_palette()
+
+
+class SavedHandler(adsk.core.DocumentEventHandler):
+    def notify(self, args):
+        try:
+            remember_if_ours(args.document)
+            # a 3D package was just saved: the library now references it, so save the library too
+            lib_doc = cloud_lib_doc(activate=False)
+            if lib_doc and lib_doc is not True and lib_doc.isModified and args.document.name != lib_doc.name:
+                lib_doc.save("LCSC Import: 3D model " + args.document.name)
+                log3d(f"auto-saved library after {args.document.name}")
+        except Exception:
+            log3d("remember: " + traceback.format_exc())
+
+
+class ShowHandler(adsk.core.CommandCreatedEventHandler):
+    def notify(self, args):
+        global _user_closed
+        _user_closed = False
+        show_palette()
+
+
+def show_palette():
+    ui = _app().userInterface
+    pal = ui.palettes.itemById(PALETTE_ID)
+    if not pal:
+        url = (HERE / "palette.html").as_uri()
+        pal = ui.palettes.add(PALETTE_ID, "LCSC Import", url, True, True, True, 340, 600)
+        pal.dockingState = adsk.core.PaletteDockingStates.PaletteDockStateRight
+        for event, h in ((pal.incomingFromHTML, PaletteHandler()), (pal.closed, ClosedHandler())):
+            event.add(h)
+            _handlers.append(h)
+    pal.isVisible = True
+
+
+def run(context):
+    try:
+        app = _app()
+        ui = app.userInterface
+        cmd = ui.commandDefinitions.itemById(CMD_ID) or ui.commandDefinitions.addButtonDefinition(
+            CMD_ID, "LCSC Import", "Import an LCSC part: symbol, footprint, 3D model")
+        h = ShowHandler()
+        cmd.commandCreated.add(h)
+        _handlers.append(h)
+        # button in Utilities > Add-Ins panel so the palette can be reopened after closing
+        panel = ui.allToolbarPanels.itemById("SolidScriptsAddinsPanel")
+        if panel and not panel.controls.itemById(CMD_ID):
+            panel.controls.addCommand(cmd)
+        for event, h in ((ui.workspaceActivated, WorkspaceHandler()), (app.documentActivated, DocumentHandler()),
+                         (app.documentSaved, SavedHandler())):
+            event.add(h)
+            _app_events.append((event, h))
+        show_palette()
+    except Exception:
+        _app().userInterface.messageBox("LCSC Import:\n" + traceback.format_exc())
+
+
+def stop(context):
+    ui = _app().userInterface
+    pal = ui.palettes.itemById(PALETTE_ID)
+    if pal:
+        pal.deleteMe()
+    panel = ui.allToolbarPanels.itemById("SolidScriptsAddinsPanel")
+    ctrl = panel and panel.controls.itemById(CMD_ID)
+    if ctrl:
+        ctrl.deleteMe()
+    cmd = ui.commandDefinitions.itemById(CMD_ID)
+    if cmd:
+        cmd.deleteMe()
+    for event, h in _app_events:
+        event.remove(h)
+    _app_events.clear()
+    _handlers.clear()
