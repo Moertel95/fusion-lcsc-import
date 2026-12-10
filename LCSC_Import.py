@@ -56,6 +56,29 @@ def do_import(ids):
     return results
 
 
+def run_eagle(drawing, commands):
+    """Runs Eagle script commands on the active electronics document. Returns (ok, message).
+    Newer Fusion has executeCommands; older builds (e.g. 2705) only the Electron.run text command."""
+    if hasattr(drawing, "createCommandInput"):
+        cmd = drawing.createCommandInput()
+        cmd.stopOnError = False
+        cmd.rollbackOnError = False
+        cmd.addRange(commands)
+        res = drawing.executeCommands(cmd)
+        return res.success, "; ".join(res.messages.item(k).text for k in range(res.messages.count))
+    try:
+        for c in commands:
+            _app().executeTextCommand('Electron.run "' + c.replace('"', "'") + '"')
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
+def has_devset(lib, name):
+    sets = lib.deviceSets  # older builds have no itemByName
+    return any(sets.item(i).name == name for i in range(sets.count))
+
+
 def place(dev, offset=0):
     """Places a device into the open schematic. Returns (ok, message)."""
     import adsk.electron
@@ -69,28 +92,19 @@ def place(dev, offset=0):
     doc = cloud_lib_doc(activate=False)
     lib = doc and adsk.electron.LibraryDocument.cast(doc).library
     attempts = [local]
-    if lib and lib.deviceSets.itemByName(dev) and dev not in _pushed:  # cloud copy carries the 3D model
+    if lib and has_devset(lib, dev) and dev not in _pushed:  # cloud copy carries the 3D model
         name = json.loads(CLOUD_CACHE.read_text()).get("name", CLOUD_LIB)
         attempts.insert(0, [f"ADD '{dev}@{name}' {xy};"])
-    script = attempts[0]
-    if not hasattr(sch, "createCommandInput"):
-        # older Fusion builds lack the scripting API; try the hidden Electronics text command
-        try:
-            _app().executeTextCommand('Electron.run "' + " ".join(script) + '"')
-            return True, "Placed in schematic"
-        except Exception as e:
-            return False, f"This Fusion build can't place parts from scripts ({e}). Update Fusion or use Library Manager > Place."
+    msg = ""
     for script in attempts:
-        cmd = sch.createCommandInput()
-        cmd.addRange(script)
-        res = sch.executeCommands(cmd)
-        if res.success:
+        ok, msg = run_eagle(sch, script)
+        if ok:
             # shortcut: a design keeps the cloud library version it first used; new parts then come
-            # from the local file (no 3D) until the user runs Library > Update in the design
-            src = "cloud library" if script is not local else "local file (no 3D - run Library > Update)"
+            # from the local file (no 3D) until the user runs Swap Libraries / Library > Update
+            src = "cloud library" if script is not local else "local file (no 3D - use Swap Libraries)"
             return True, f"Placed from {src}"
-        log3d(f"place {script}: " + "; ".join(res.messages.item(k).text for k in range(res.messages.count)))
-    return False, "Place failed: " + "; ".join(res.messages.item(k).text for k in range(res.messages.count))
+        log3d(f"place {script}: {msg}")
+    return False, "Place failed: " + msg
 
 
 CLOUD_CACHE = OUT_DIR / "cloud.json"
@@ -151,26 +165,22 @@ def push_to_cloud(results):
     lib = adsk.electron.Library.cast(app.activeProduct)
     # unchanged parts already in the cloud stay untouched so their 3D binding survives
     devices = [r["name"] for r in results
-               if r["status"] != "unchanged" or not lib.deviceSets.itemByName(r["name"])]
+               if r["status"] != "unchanged" or not has_devset(lib, r["name"])]
     if not devices:
         if prev and prev.isValid:
             prev.activate()
         return None
-    cmd = lib.createCommandInput()
-    cmd.stopOnError = False
-    cmd.rollbackOnError = False
-    cmd.addRange(["SET CONFIRM YES;", f"USE '{LOCAL_LIB.as_posix()}';"] +
-                 [f"COPY '{d}.dev@{LOCAL_LIB.stem}';" for d in devices])
-    res = lib.executeCommands(cmd)
-    msgs = "; ".join(res.messages.item(k).text for k in range(res.messages.count))
-    if res.success:
+    ok, msgs = run_eagle(lib, ["SET CONFIRM YES;", f"USE '{LOCAL_LIB.as_posix()}';"] +
+                         [f"COPY '{d}.dev@{LOCAL_LIB.stem}';" for d in devices])
+    missing = [d for d in devices if not has_devset(lib, d)]
+    ok = ok and not missing  # Electron.run reports no errors, so check the result itself
+    if ok:
         _pushed.update(devices)
-    log3d(f"push {devices}: success={res.success} msgs={msgs!r} now in cloud="
-          f"{[d for d in devices if lib.deviceSets.itemByName(d)]}")
+    log3d(f"push {devices}: ok={ok} msgs={msgs!r} missing={missing}")
     doc.save("LCSC Import: " + ", ".join(devices))
     if prev and prev.isValid:
         prev.activate()
-    return None if res.success else f"Copy to cloud library: {msgs}"
+    return None if ok else f"Copy to cloud library failed: {msgs or 'missing ' + ', '.join(missing)}"
 
 
 def log3d(msg):
