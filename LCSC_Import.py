@@ -1,6 +1,7 @@
 """Fusion add-in: docked palette "LCSC Import" - type an LCSC number, press Import."""
 import json
 import os
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -13,6 +14,7 @@ sys.path.insert(0, str(HERE))
 
 PALETTE_ID = "lcsc2fusion_palette"
 CMD_ID = "lcsc2fusion_show"
+FINISH_EVENT = "lcsc2fusion_finish3d"
 OUT_DIR = HERE / "library"
 LOCAL_LIB = OUT_DIR / "LCSC_import.lbr"  # staging file; must not be named like the cloud library
 CLOUD_LIB = "LCSC"  # fallback name; the real cloud library is remembered on save (cloud.json)
@@ -27,6 +29,12 @@ _user_closed = False  # palette stays up across workspace switches unless the us
 
 def _app():
     return adsk.core.Application.get()
+
+
+def importlib_reload_easyeda():
+    import importlib
+    import easyeda
+    importlib.reload(easyeda)
 
 
 def _conv():
@@ -99,10 +107,17 @@ def place(dev, offset=0):
     for script in attempts:
         ok, msg = run_eagle(sch, script)
         if ok:
-            # shortcut: a design keeps the cloud library version it first used; new parts then come
-            # from the local file (no 3D) until the user runs Swap Libraries / Library > Update
-            src = "cloud library" if script is not local else "local file (no 3D - use Swap Libraries)"
-            return True, f"Placed from {src}"
+            if script is not local:
+                return True, "Placed from cloud library"
+            # the design can't see parts pushed to the cloud this session; place from the local file,
+            # then swap the whole local library over to the cloud one (Eagle's "UPDATE old = new")
+            if lib and has_devset(lib, dev):
+                name = json.loads(CLOUD_CACHE.read_text()).get("name", CLOUD_LIB)
+                ok2, msg2 = run_eagle(sch, ["SET CONFIRM YES;", f"UPDATE '{LOCAL_LIB.stem}' = '{name}';"])
+                log3d(f"swap {LOCAL_LIB.stem} -> {name}: ok={ok2} {msg2}")
+                if ok2:
+                    return True, "Placed and switched to cloud library"
+            return True, "Placed from local file (no 3D - use Swap Libraries)"
         log3d(f"place {script}: {msg}")
     return False, "Place failed: " + msg
 
@@ -253,12 +268,48 @@ def attach_3d(pkg):
         m.setToRotation(1.5707963, adsk.core.Vector3D.create(1, 0, 0), adsk.core.Point3D.create(0, 0, 0))
         occ.transform2 = m
         log3d("rotated +90 about X")
+    # Data API calls made inside a palette callback can deadlock Fusion, so saving and FINISH run
+    # from a custom event once this callback has returned
+    app.fireCustomEvent(FINISH_EVENT, json.dumps({"package": pkg}))
+    return True, "Saving 3D model to CAD folder…"
+
+
+def finish_3d(pkg):
+    """Save the generator design into <cloud library folder>/CAD, press FINISH, save the library."""
+    app = _app()
+    design_doc = app.activeDocument
+    lib_doc = cloud_lib_doc(activate=False)
+    saved = False
+    try:
+        folder = lib_doc.dataFile.parentFolder if lib_doc else None
+        if folder:
+            subs = folder.dataFolders
+            cad = next((subs.item(i) for i in range(subs.count) if subs.item(i).name == "CAD"), None) or subs.add("CAD")
+            saved = design_doc.saveAs(pkg, cad, "LCSC Import 3D model", "")
+            log3d(f"saveAs {pkg} -> {folder.name}/CAD: {saved}")
+    except Exception:
+        log3d("saveAs failed: " + traceback.format_exc())
     stop = app.userInterface.commandDefinitions.itemById("Package3DStop")
     if not stop:
-        return False, "Imported, but FINISH command not found - press Finish manually"
+        return "3D model imported - press Finish manually"
     stop.execute()
     log3d(f"FINISH executed; docs after: {[d.name for d in app.documents]}")
-    return True, "3D model attached - check alignment, then save when Fusion asks"
+    if lib_doc and lib_doc.isValid and lib_doc.isModified:
+        lib_doc.save("LCSC Import: 3D model " + pkg)
+        log3d("library saved after FINISH")
+    return "3D model attached and saved" if saved else "3D model attached - save it into LCSC/CAD when Fusion asks"
+
+
+class FinishHandler(adsk.core.CustomEventHandler):
+    def notify(self, args):
+        try:
+            msg = finish_3d(json.loads(args.additionalInfo)["package"])
+        except Exception:
+            log3d(traceback.format_exc())
+            msg = "3D finish failed, see library/attach3d.log"
+        pal = _app().userInterface.palettes.itemById(PALETTE_ID)
+        if pal:
+            pal.sendInfoToHTML("toast", json.dumps({"msg": msg}))
 
 
 def dump_api():
@@ -317,6 +368,69 @@ def install_update():
             target.write_bytes(z.read(name))
 
 
+def _attrs(part):
+    """Part attributes (falls back to the device technology, where imported LCSC/MPN live)."""
+    out = {}
+    for coll in (getattr(part.device.technologies.item(0), "attributes", None) if part.device and part.device.technologies.count else None,
+                 part.attributes):
+        for i in range(coll.count if coll else 0):
+            a = coll.item(i)
+            out[a.name.upper()] = a.value
+    return out
+
+
+def _mm(v):
+    # shortcut: older API builds report Eagle internal units (1/320000 inch); real boards are < 10 m
+    return v * 25.4 / 320000 if abs(v) > 10000 else v
+
+
+def export_jlc():
+    """BOM (and CPL when a board exists) in JLCPCB's CSV format, written to library/exports/."""
+    import csv
+    import adsk.electron as el
+    prod = _app().activeProduct
+    sch = el.Schematic.cast(prod) or (el.Board.cast(prod).linkedSchematic if el.Board.cast(prod) else None)
+    brd = el.Board.cast(prod) or (sch.linkedBoard if sch else None)
+    if not sch:
+        return "Open a schematic or board first"
+    groups, missing = {}, []
+    for i in range(sch.parts.count):
+        p = sch.parts.item(i)
+        pkg = p.device.package if p.device else None
+        if not pkg:  # supply symbols, frames
+            continue
+        a = _attrs(p)
+        lcsc = a.get("LCSC") or a.get("LCSC PART #") or a.get("JLCPCB PART #") or ""
+        if not lcsc:
+            missing.append(p.name)
+        key = (p.value or a.get("MPN", ""), pkg.name, lcsc)
+        groups.setdefault(key, []).append(p.name)
+    out = OUT_DIR / "exports"
+    out.mkdir(parents=True, exist_ok=True)
+    base = re.sub(r"[^\w\-]+", "_", _app().activeDocument.name) or "design"
+    with open(out / f"{base}_BOM.csv", "w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Comment", "Designator", "Footprint", "LCSC Part #"])
+        for (comment, fp, lcsc), names in sorted(groups.items()):
+            w.writerow([comment, ",".join(sorted(names)), fp, lcsc])
+    msg = f"BOM: {len(groups)} lines"
+    if brd:
+        with open(out / f"{base}_CPL.csv", "w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh)
+            w.writerow(["Designator", "Mid X", "Mid Y", "Layer", "Rotation"])
+            for i in range(brd.elements.count):
+                e = brd.elements.item(i)
+                w.writerow([e.name, f"{_mm(e.x):.4f}mm", f"{_mm(e.y):.4f}mm",
+                            "Bottom" if e.mirror else "Top", f"{e.angle % 360:g}"])
+                if i == 0:
+                    log3d(f"CPL first element raw x={e.x} y={e.y} angle={e.angle}")
+        msg += " + CPL"
+    if missing:
+        msg += f" · no LCSC number: {', '.join(missing[:8])}{'…' if len(missing) > 8 else ''}"
+    open_folder(out)
+    return msg
+
+
 def open_folder(path):
     path.mkdir(exist_ok=True)
     os.startfile(str(path)) if sys.platform == "win32" else os.system(f'open "{path}"')
@@ -352,6 +466,16 @@ class PaletteHandler(adsk.core.HTMLEventHandler):
                     log3d(traceback.format_exc())
                     ok, msg = False, "Attach failed, see library/attach3d.log"
                 args.returnData = json.dumps({"ok": ok, "msg": msg})
+            elif args.action == "export_jlc":
+                args.returnData = json.dumps({"msg": export_jlc()})
+            elif args.action == "preview":
+                import easyeda
+                importlib_reload_easyeda()
+                lcsc_id = data["id"].strip().upper()
+                comp = easyeda.fetch_component(lcsc_id)
+                args.returnData = json.dumps({"id": lcsc_id, "info": easyeda.info(comp),
+                                              "package": easyeda.parse_footprint(comp)["name"],
+                                              "svgs": easyeda.fetch_svgs(lcsc_id)})
             elif args.action == "diag":
                 args.returnData = json.dumps({"msg": dump_api()})
             elif args.action == "delete":
@@ -439,8 +563,10 @@ def run(context):
         panel = ui.allToolbarPanels.itemById("SolidScriptsAddinsPanel")
         if panel and not panel.controls.itemById(CMD_ID):
             panel.controls.addCommand(cmd)
+        app.unregisterCustomEvent(FINISH_EVENT)
         for event, h in ((ui.workspaceActivated, WorkspaceHandler()), (app.documentActivated, DocumentHandler()),
-                         (app.documentSaved, SavedHandler())):
+                         (app.documentSaved, SavedHandler()),
+                         (app.registerCustomEvent(FINISH_EVENT), FinishHandler())):
             event.add(h)
             _app_events.append((event, h))
         show_palette()
@@ -464,3 +590,4 @@ def stop(context):
         event.remove(h)
     _app_events.clear()
     _handlers.clear()
+    _app().unregisterCustomEvent(FINISH_EVENT)

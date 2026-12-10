@@ -29,6 +29,12 @@
   .search button { border: 0; background: var(--accent); color: #fff; padding: 0 14px; font-weight: 600; cursor: pointer; }
   .search button:hover { background: var(--accent2); }
   .search button:disabled { background: #44505c; cursor: wait; }
+  .search .pv { background: transparent; color: var(--muted); padding: 0 10px; border-left: 1px solid var(--line); }
+  .search .pv:hover { background: var(--card); color: var(--text); }
+  .prev { display: flex; gap: 6px; margin: 8px 0; }
+  .prev div { flex: 1; background: #fff; border-radius: 5px; height: 130px; display: grid; place-items: center; overflow: hidden; }
+  .prev img { max-width: 100%; max-height: 100%; }
+  .prev small { display: block; }
   .opts { display: flex; justify-content: space-between; align-items: center; margin-top: 9px; color: var(--muted); font-size: 12px; }
   .toggle { display: flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; }
   .toggle input { display: none; }
@@ -86,11 +92,12 @@
   </div>
   <div class="search">
     <input id="ids" placeholder="C2040  C25804" autofocus spellcheck="false">
+    <button id="pv" class="pv" title="Preview symbol and footprint">👁</button>
     <button id="go">Import</button>
   </div>
   <div class="opts">
-    <label class="toggle"><input type="checkbox" id="place" checked><span class="sw"></span>Place in schematic</label>
-    <span><span class="link" id="diag" title="Dump Fusion Electronics API info">Diagnostics</span> · <span class="link" id="folder">Open library folder</span></span>
+    <label class="toggle"><input type="checkbox" id="place" checked><span class="sw"></span><span title="Place imported parts into the open schematic">Place in schematic</span></label>
+    <span><span class="link" id="bom" title="Export BOM + CPL for JLCPCB assembly from the open schematic/board">JLC BOM</span> · <span class="link" id="diag" title="Dump Fusion Electronics API info">Diag</span> · <span class="link" id="folder">Folder</span></span>
   </div>
 </header>
 <nav>
@@ -138,7 +145,15 @@
     const m = $("main");
     if (tab === "recent") {
       const spinner = busy ? `<div class="card"><span class="spin"></span>Downloading ${esc(busy)}…</div>` : "";
-      m.innerHTML = spinner + (recent.length || busy ? recent.map(p => card(p)).join("") :
+      const pv = preview && !busy ? `<div class="card"><div class="top"><span class="name">${esc(preview.info.name)}</span>
+        <span class="id">${esc(preview.id)}</span></div>
+        <div class="meta">${esc([preview.info.manufacturer, preview.info.mpn].filter(Boolean).join(" · "))}</div>
+        <div class="meta">${esc(preview.package)}</div>
+        <div class="prev"><div>${preview.svgs.length > 1 ? svgImg(preview.svgs[0]) : "<small>no symbol</small>"}</div>
+        <div>${preview.svgs.length ? svgImg(preview.svgs[preview.svgs.length - 1]) : "<small>no footprint</small>"}</div></div>
+        <div class="badges"><button class="place" data-import="${esc(preview.id)}">Import</button>
+        <button class="place" data-close="1">Close</button></div></div>` : "";
+      m.innerHTML = spinner + pv + (recent.length || busy || preview ? recent.map(p => card(p)).join("") :
         `<div class="empty"><b>⌁</b>Enter an LCSC part number<br>e.g. <span class="link" data-try="C2040">C2040</span></div>`);
     } else {
       const q = ($("filter")?.value || "").toLowerCase();
@@ -179,6 +194,8 @@
   $("main").onclick = e => {
     const t = e.target;
     if (t.dataset.name) send("place", { name: t.dataset.name }).then(r => toast(r.error || r.msg));
+    if (t.dataset.import) { $("ids").value = t.dataset.import; preview = null; doImport(); return; }
+    if (t.dataset.close) { preview = null; render(); return; }
     if (t.dataset.del) {
       // two clicks: first arms the button, second (within 3 s) deletes - no blocking confirm() dialogs
       if (!t.classList.contains("armed")) {
@@ -208,7 +225,24 @@
     const b = $("upd"); b.disabled = true; b.textContent = "Updating…";
     setTimeout(() => send("install_update").then(r => { toast(r.error || r.msg); b.textContent = r.error ? "Update" : "Restart add-in"; b.disabled = !!r.msg; }), 50);
   };
-  window.fusionJavaScriptHandler = { handle: () => "OK" };
+  window.fusionJavaScriptHandler = { handle: (action, data) => {
+    if (action === "toast") { try { toast(JSON.parse(data).msg); } catch (e) {} refreshLibrary(); }
+    return "OK";
+  } };
+  // EasyEDA SVGs go through <img src=data:...>, which never runs scripts embedded in them
+  const svgImg = svg => `<img src="data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}">`;
+  let preview = null;
+  function doPreview() {
+    const id = $("ids").value.trim().split(/[\s,]+/)[0];
+    if (!id || busy) return;
+    busy = id; tab = "recent"; setTab(); render();
+    setTimeout(() => send("preview", { id }).then(r => {
+      if (r.error) { toast("Preview failed: " + r.error.split("\n").filter(Boolean).pop()); preview = null; return; }
+      preview = r;
+    }).catch(e => toast("Error: " + e)).finally(() => { busy = ""; render(); }), 50);
+  }
+  $("pv").onclick = doPreview;
+  $("bom").onclick = () => { toast("Exporting…"); setTimeout(() => send("export_jlc").then(r => toast(r.error ? r.error.split("\n").filter(Boolean).pop() : r.msg)), 50); };
   render();
   // adsk bridge is injected after load in some Fusion builds
   (function waitBridge(n) {

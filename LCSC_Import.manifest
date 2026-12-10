@@ -4,7 +4,7 @@
   "id": "8f3c2a1e-lcsc2fusion",
   "author": "Moertel95",
   "description": {"": "Import LCSC parts (symbol, footprint, 3D) into Fusion Electronics"},
-  "version": "0.6",
+  "version": "0.7",
   "runOnStartup": true,
   "supportedOS": "windows|mac",
   "editEnabled": true

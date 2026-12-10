@@ -13,6 +13,9 @@ Type `C2040`, press **Import**, and the part is in your library and (optionally)
 - Re-importing a part only updates it if something changed (`NEW` / `UPDATED` / `UNCHANGED`)
 - One-click 3D: imports the STEP into Fusion's 3D package generator and attaches it to the footprint
 - Docked palette that stays open while you switch between schematic and board
+- Preview of symbol and footprint before importing (👁 button)
+- **JLC BOM** export: BOM + CPL in JLCPCB's assembly format
+- 3D models are saved automatically into `LCSC / CAD`
 - Attributes for BOM: `LCSC`, `MPN`, `MANUFACTURER`, `DATASHEET`
 
 ## Install
@@ -57,10 +60,14 @@ The add-in remembers this library after you save it once and uses it from then o
 1. **Open the `LCSC` library** from the Data Panel (keep it open in a tab while you work).
 2. Type one or more LCSC numbers (`C2040 C25804`) → **Import**.
    The part is added to the `LCSC` library automatically.
-3. **3D** button on a card: attach the 3D model. Save the model into `LCSC / CAD`;
-   the library is saved for you.
+3. **3D** button on a card: attach the 3D model. The model is saved into `LCSC / CAD`
+   and the library is saved for you.
 4. **Place** button: put the part into the open schematic.
 5. **✕** button (Library tab): delete a part. Click twice to confirm. It is removed from the local file and from the open `LCSC` library.
+
+### JLCPCB assembly files
+Open the schematic or board and click **JLC BOM**. `BOM.csv` and `CPL.csv` are written to `library/exports/`
+(parts are grouped by value + footprint + LCSC number; parts without an LCSC number are listed in the message).
 
 ### Parts placed before their library update
 A schematic only sees the version of the `LCSC` library it loaded. A part imported in the same session

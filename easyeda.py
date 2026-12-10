@@ -13,6 +13,7 @@ import ssl
 import urllib.request
 
 COMPONENT_URL = "https://easyeda.com/api/products/{lcsc_id}/components?version=6.4.19.5"
+SVG_URL = "https://easyeda.com/api/products/{lcsc_id}/svgs"
 STEP_URL = "https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/{uuid}"
 PX = 0.254  # one EasyEDA canvas unit = 10 mil
 
@@ -46,6 +47,12 @@ def fetch_component(lcsc_id: str) -> dict:
     if not data.get("success", True) or not data.get("result"):
         raise RuntimeError(f"{lcsc_id}: not found on EasyEDA/LCSC (or no CAD data)")
     return data["result"]
+
+
+def fetch_svgs(lcsc_id: str) -> list[str]:
+    """Rendered previews: symbol unit(s) first, footprint last."""
+    data = json.loads(_get(SVG_URL.format(lcsc_id=lcsc_id)))
+    return [e.get("svg", "") for e in (data.get("result") or []) if e.get("svg")]
 
 
 def fetch_step(uuid: str) -> bytes | None:
