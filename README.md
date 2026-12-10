@@ -80,4 +80,3 @@ is placed from the local file `LCSC_import` and has no 3D model on the board. To
 ## Credits & license
 EasyEDA data parsing by [easyeda2kicad](https://github.com/uPesy/easyeda2kicad.py) (AGPL-3.0), bundled in `lib/`.
 Because of this, the add-in is distributed under **AGPL-3.0** as well.
-Inspired by [kicad-lcsc-manager](https://github.com/hulryung/kicad-lcsc-manager).

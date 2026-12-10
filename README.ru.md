@@ -80,4 +80,3 @@ Default Project
 ## Благодарности и лицензия
 Разбор данных EasyEDA — [easyeda2kicad](https://github.com/uPesy/easyeda2kicad.py) (AGPL-3.0), встроен в `lib/`.
 Поэтому надстройка тоже распространяется под **AGPL-3.0**.
-Идея взята из [kicad-lcsc-manager](https://github.com/hulryung/kicad-lcsc-manager).
