@@ -8,7 +8,7 @@ from pathlib import Path
 import adsk.core
 
 HERE = Path(__file__).parent
-sys.path.insert(0, str(HERE / "lib"))  # vendored easyeda2kicad + certifi
+sys.path.insert(0, str(HERE / "lib"))  # vendored certifi
 sys.path.insert(0, str(HERE))
 
 PALETTE_ID = "lcsc2fusion_palette"
@@ -32,16 +32,15 @@ def _app():
 def _conv():
     import importlib
     import lcsc_convert as conv
-    importlib.reload(conv)  # Stop/Run keeps old modules cached in Fusion's Python
+    import easyeda
+    importlib.reload(easyeda)  # Stop/Run keeps old modules cached in Fusion's Python
+    importlib.reload(conv)
     return conv
 
 
 def do_import(ids):
     conv = _conv()
-    from easyeda2kicad.easyeda.easyeda_api import EasyedaApi
-
     OUT_DIR.mkdir(exist_ok=True)
-    api = EasyedaApi()
     results = []
     for raw in ids:
         lcsc_id = raw.strip().upper()
@@ -51,7 +50,7 @@ def do_import(ids):
             results.append({"id": raw, "error": "LCSC number must look like C12345"})
             continue
         try:
-            results.append(conv.import_part(lcsc_id, OUT_DIR, api))
+            results.append(conv.import_part(lcsc_id, OUT_DIR))
         except Exception as e:
             results.append({"id": lcsc_id, "error": str(e)})
     return results

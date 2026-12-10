@@ -66,10 +66,11 @@ is placed from the local file `LCSC_import` and has no 3D model on the board. To
 | Path | What it is |
 |---|---|
 | `LCSC_Import.py` | the add-in (palette, Fusion integration) |
+| `easyeda.py` | downloads and parses EasyEDA part data |
 | `lcsc_convert.py` | EasyEDA → Eagle `.lbr` converter (also usable from the command line) |
 | `palette.html` | the palette UI |
 | `library/` | created at runtime: local staging library, downloaded STEP files, logs |
-| `lib/` | bundled dependencies |
+| `lib/` | bundled `certifi` (HTTPS certificates) |
 
 ## Known limitations
 - Polygon SMD pads are imported as their bounding rectangle.
@@ -77,6 +78,6 @@ is placed from the local file `LCSC_import` and has no 3D model on the board. To
 - Bezier curves in symbols are approximated with straight lines.
 - If a 3D model sits wrong on the footprint, fix it in the 3D package editor.
 
-## Credits & license
-EasyEDA data parsing by [easyeda2kicad](https://github.com/uPesy/easyeda2kicad.py) (AGPL-3.0), bundled in `lib/`.
-Because of this, the add-in is distributed under **AGPL-3.0** as well.
+## License
+[MIT](LICENSE). Bundles [certifi](https://github.com/certifi/python-certifi) (MPL-2.0) in `lib/` for HTTPS certificates.
+LCSC and EasyEDA are trademarks of their respective owners; part data is downloaded from their public service.

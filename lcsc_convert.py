@@ -1,45 +1,24 @@
 """LCSC -> Autodesk Fusion Electronics.
 
-Usage:  python lcsc2fusion.py C2040 [C25804 ...] [-o OUTPUT_DIR]
+Usage:  python lcsc_convert.py C2040 [C25804 ...] [-o OUTPUT_DIR]
         (no arguments -> asks for numbers interactively)
 
 Downloads symbol + footprint + STEP from EasyEDA/LCSC and writes/updates
 OUTPUT_DIR/LCSC_import.lbr (Eagle library format, opens in Fusion) and
 OUTPUT_DIR/3d/<package>.step.
-
-EasyEDA parsing is done by the easyeda2kicad package (pip install easyeda2kicad);
-this file only converts its mm-based KiCad objects into Eagle XML.
 """
 from __future__ import annotations
 
 import argparse
-import math
 import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from easyeda2kicad.easyeda.easyeda_api import EasyedaApi
-from easyeda2kicad.easyeda.easyeda_importer import (
-    Easyeda3dModelImporter,
-    EasyedaFootprintImporter,
-    EasyedaSymbolImporter,
-)
-from easyeda2kicad.kicad.export_kicad_footprint import ExporterFootprintKicad
-from easyeda2kicad.kicad.export_kicad_symbol import convert_to_kicad
+import easyeda
 
 LIB_NAME = "LCSC_import.lbr"  # local staging lib; "LCSC" is the cloud library in Fusion
 
-# KiCad layer name -> Eagle layer number
-FP_LAYERS = {
-    "F.SilkS": 21, "B.SilkS": 22, "F.Fab": 51, "B.Fab": 52, "Cmts.User": 51,
-    "Dwgs.User": 51, "F.CrtYd": 39, "Edge.Cuts": 20, "F.Cu": 1, "B.Cu": 16,
-    "F.Paste": 31, "B.Paste": 32, "F.Mask": 29, "B.Mask": 30,
-}
-PIN_DIR = {
-    "input": "in", "output": "out", "bidirectional": "io", "power_in": "pwr",
-    "power_out": "sup", "open_collector": "oc", "tri_state": "hiz",
-}
 EAGLE_LAYERS = [
     (1, "Top", 4), (16, "Bottom", 1), (17, "Pads", 2), (18, "Vias", 2),
     (19, "Unrouted", 6), (20, "Dimension", 15), (21, "tPlace", 7), (22, "bPlace", 7),
@@ -53,7 +32,8 @@ EAGLE_LAYERS = [
 
 
 def f(v: float) -> str:
-    return f"{v:.4f}".rstrip("0").rstrip(".") or "0"
+    s = f"{v:.4f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
 
 
 def safe(name: str) -> str:
@@ -70,85 +50,41 @@ def wire(parent, x1, y1, x2, y2, width, layer, curve=0.0):
         w.set("curve", f(curve))
 
 
-def arc_curve_3pt(sx, sy, mx, my, ex, ey) -> float:
-    """Signed sweep (deg, CCW positive, Y-up) of the arc start->mid->end."""
-    d = 2 * (sx * (my - ey) + mx * (ey - sy) + ex * (sy - my))
-    if abs(d) < 1e-9:
-        return 0.0
-    cx = ((sx**2 + sy**2) * (my - ey) + (mx**2 + my**2) * (ey - sy) + (ex**2 + ey**2) * (sy - my)) / d
-    cy = ((sx**2 + sy**2) * (ex - mx) + (mx**2 + my**2) * (sx - ex) + (ex**2 + ey**2) * (mx - sx)) / d
-    a = lambda x, y: math.atan2(y - cy, x - cx)
-    to_mid = (a(mx, my) - a(sx, sy)) % (2 * math.pi)
-    to_end = (a(ex, ey) - a(sx, sy)) % (2 * math.pi)
-    sweep = to_end if to_mid < to_end else to_end - 2 * math.pi
-    return math.degrees(sweep)
-
-
 # ---------------------------------------------------------------- package
-def build_package(fp, name: str) -> tuple[ET.Element, dict[str, list[str]]]:
+def build_package(fp: dict, name: str) -> tuple[ET.Element, dict[str, list[str]]]:
     """Returns <package> and {pad_number: [eagle pad names]}."""
     pkg = ET.Element("package", name=name)
-    sub(pkg, "description", ).text = f"{fp.info.description or fp.info.name} (LCSC {fp.info.lcsc_id})"
+    sub(pkg, "description").text = fp["name"]
     pads: dict[str, list[str]] = {}
 
-    for p in fp.pads:
-        num = p.number or "~"
+    for p in fp["pads"]:
+        num = p["number"]
         pname = num if num not in pads else f"{num}_{len(pads[num]) + 1}"
         pads.setdefault(num, []).append(pname)
-        x, y = p.pos_x, -p.pos_y
-        rot = f"R{f((-p.orientation) % 360)}"
-        if p.type == "smd":
-            if p.shape == "custom":
-                # shortcut: polygon pads become their bounding-box SMD; fix by hand if odd-shaped
-                pts = [float(v) for pair in re.findall(r"xy ([-\d.]+) ([-\d.]+)", p.polygon) for v in pair]
-                xs, ys = pts[0::2] or [0], pts[1::2] or [0]
-                w, h = max(xs) - min(xs) or 0.1, max(ys) - min(ys) or 0.1
-                x, y = p.pos_x + (max(xs) + min(xs)) / 2, -(p.pos_y + (max(ys) + min(ys)) / 2)
-                rot = "R0"
-            else:
-                w, h = p.width, p.height
-            layer = 16 if p.layers.startswith("B.") else 1
-            round_ = 0 if p.shape in ("rect", "custom") else 100
-            sub(pkg, "smd", name=pname, x=f(x), y=f(y), dx=f(w), dy=f(h), layer=layer,
-                roundness=round_, rot=rot)
+        rot = f"R{f(p['rot'])}"
+        if p["drill"] <= 0:
+            sub(pkg, "smd", name=pname, x=f(p["x"]), y=f(p["y"]), dx=f(p["w"]), dy=f(p["h"]),
+                layer=p["layer"] if p["layer"] in (1, 16) else 1,
+                roundness=0 if p["shape"] == "rect" else 100, rot=rot)
         else:
-            m = re.search(r"\(drill(?: oval)? ([\d.]+)(?: ([\d.]+))?", p.drill)
-            drill = min(float(v) for v in m.groups() if v) if m else 0.8
-            # shortcut: slotted holes are drilled round (min slot dimension); add milling by hand
-            dia = min(p.width, p.height)
-            shape = "square" if p.shape == "rect" else ("long" if abs(p.width - p.height) > 0.05 else "round")
-            if shape == "long" and p.height > p.width:
-                rot = f"R{f((90 - p.orientation) % 360)}"
-            sub(pkg, "pad", name=pname, x=f(x), y=f(y), drill=f(drill), diameter=f(dia),
-                shape=shape, rot=rot)
+            # shortcut: slotted holes are drilled round (narrow side); add milling by hand
+            w, h = p["w"], p["h"]
+            shape = "square" if p["shape"] == "rect" else ("long" if abs(w - h) > 0.05 else "round")
+            if shape == "long" and h > w:
+                rot = f"R{f((p['rot'] + 90) % 360)}"
+            sub(pkg, "pad", name=pname, x=f(p["x"]), y=f(p["y"]), drill=f(p["drill"]),
+                diameter=f(min(w, h)), shape=shape, rot=rot)
 
-    for t in fp.tracks + fp.rectangles:
-        layer = FP_LAYERS.get(t.layers)
-        if layer is None:
-            continue
-        for x1, y1, x2, y2 in zip(t.points_start_x, t.points_start_y, t.points_end_x, t.points_end_y):
-            wire(pkg, x1, -y1, x2, -y2, t.stroke_width, layer)
+    for x1, y1, x2, y2, w, layer in fp["lines"]:
+        wire(pkg, x1, y1, x2, y2, w, layer)
+    for x1, y1, x2, y2, curve, w, layer in fp["arcs"]:
+        wire(pkg, x1, y1, x2, y2, w, layer, curve)
+    for x, y, r, w, layer in fp["circles"]:
+        sub(pkg, "circle", x=f(x), y=f(y), radius=f(r), width=f(w), layer=layer)
+    for x, y, d in fp["holes"]:
+        sub(pkg, "hole", x=f(x), y=f(y), drill=f(d))
 
-    for c in fp.circles:
-        layer = FP_LAYERS.get(c.layers)
-        if layer:
-            r = math.hypot(c.end_x - c.cx, c.end_y - c.cy)
-            sub(pkg, "circle", x=f(c.cx), y=f(-c.cy), radius=f(r), width=f(c.stroke_width), layer=layer)
-
-    for a in fp.arcs:  # KiCad legacy fp_arc: start=centre, end=start point, angle CW on screen
-        layer = FP_LAYERS.get(a.layers)
-        if layer is None:
-            continue
-        cx, cy, sx, sy = a.start_x, a.start_y, a.end_x, a.end_y
-        t = math.radians(a.angle)
-        ex = cx + (sx - cx) * math.cos(t) - (sy - cy) * math.sin(t)
-        ey = cy + (sx - cx) * math.sin(t) + (sy - cy) * math.cos(t)
-        wire(pkg, sx, -sy, ex, -ey, a.stroke_width, layer, curve=-a.angle)
-
-    for h in fp.holes:
-        sub(pkg, "hole", x=f(h.pos_x), y=f(-h.pos_y), drill=f(h.size))
-
-    ys = [-p.pos_y for p in fp.pads] or [0]
+    ys = [p["y"] for p in fp["pads"]] or [0]
     t = sub(pkg, "text", x="0", y=f(max(ys) + 1.5), size="1", layer=25, align="bottom-center")
     t.text = ">NAME"
     t = sub(pkg, "text", x="0", y=f(min(ys) - 1.5), size="1", layer=27, align="top-center")
@@ -161,51 +97,37 @@ def snap(v: float, grid: float = 1.27) -> float:
     return round(v / grid) * grid
 
 
-def build_symbol(ks, name: str) -> tuple[ET.Element, dict[str, str]]:
+def build_symbol(unit: dict, name: str) -> tuple[ET.Element, dict[str, str]]:
     """Returns <symbol> and {eagle pin name: pin number}."""
     sym = ET.Element("symbol", name=name)
     pin_map: dict[str, str] = {}
     seen: dict[str, int] = {}
 
-    for p in ks.pins:
-        base = (p.name or p.number or "P").strip().replace(" ", "_")
+    for p in unit["pins"]:
+        base = p["name"].replace(" ", "_")
         if base in ("~", ""):
-            base = p.number
+            base = p["number"] or "P"
         seen[base] = seen.get(base, 0) + 1
         pname = base if seen[base] == 1 else f"{base}@{seen[base]}"
-        pin_map[pname] = p.number
+        pin_map[pname] = p["number"]
         length = min((0, "point"), (2.54, "short"), (5.08, "middle"), (7.62, "long"),
-                     key=lambda lv: abs(lv[0] - p.length))[1]
-        ptype = getattr(p.type, "name", str(p.type))
-        sub(sym, "pin", name=pname, x=f(snap(p.pos_x)), y=f(snap(p.pos_y)), length=length,
-            direction=PIN_DIR.get(ptype, "pas"), rot=f"R{(int(p.orientation) + 180) % 360}")
+                     key=lambda lv: abs(lv[0] - p["length"]))[1]
+        sub(sym, "pin", name=pname, x=f(snap(p["x"])), y=f(snap(p["y"])), length=length,
+            direction=p["dir"], rot=f"R{p['rot']}")
 
-    for r in ks.rectangles:
-        x0, y0, x1, y1 = r.pos_x0, r.pos_y0, r.pos_x1, r.pos_y1
-        for a, b, c, d in ((x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)):
-            wire(sym, a, b, c, d, 0.254, 94)
+    for x1, y1, x2, y2 in unit["lines"]:
+        wire(sym, x1, y1, x2, y2, 0.254, 94)
+    for x1, y1, x2, y2, curve in unit["arcs"]:
+        wire(sym, x1, y1, x2, y2, 0.254, 94, curve)
+    for x, y, r, filled in unit["circles"]:
+        sub(sym, "circle", x=f(x), y=f(y), radius=f(r), width="0" if filled else "0.254", layer=94)
+    for pts in unit["polygons"]:
+        pg = sub(sym, "polygon", width="0.254", layer=94)
+        for x, y in pts:
+            sub(pg, "vertex", x=f(x), y=f(y))
 
-    for c in ks.circles:
-        sub(sym, "circle", x=f(c.pos_x), y=f(c.pos_y), radius=f(c.radius),
-            width="0" if c.background_filling else "0.254", layer=94)
-
-    for a in ks.arcs:
-        wire(sym, a.start_x, a.start_y, a.end_x, a.end_y, 0.254, 94,
-             curve=arc_curve_3pt(a.start_x, a.start_y, a.middle_x, a.middle_y, a.end_x, a.end_y))
-
-    # shortcut: bezier curves are drawn through their control points (approximate shape)
-    for poly in ks.polygons + ks.beziers:
-        pts = list(poly.points)
-        if poly.is_closed and len(pts) > 2:
-            pg = sub(sym, "polygon", width="0.254", layer=94)
-            for x, y in pts:
-                sub(pg, "vertex", x=f(x), y=f(y))
-        else:
-            for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
-                wire(sym, x1, y1, x2, y2, 0.254, 94)
-
-    xs = [p.pos_x for p in ks.pins] or [0]
-    ys = [p.pos_y for p in ks.pins] or [0]
+    xs = [p["x"] for p in unit["pins"]] or [0]
+    ys = [p["y"] for p in unit["pins"]] or [0]
     t = sub(sym, "text", x=f(min(xs)), y=f(max(ys) + 2.54), size="1.778", layer=95)
     t.text = ">NAME"
     t = sub(sym, "text", x=f(min(xs)), y=f(min(ys) - 4.318), size="1.778", layer=96)
@@ -257,27 +179,19 @@ def replace_child(parent: ET.Element, new: ET.Element) -> None:
     parent.append(new)
 
 
-def import_part(lcsc_id: str, out_dir: Path, api: EasyedaApi) -> dict:
-    data = api.get_cad_data_of_component(lcsc_id=lcsc_id)
-    if not data:
-        raise RuntimeError(f"{lcsc_id}: not found on EasyEDA/LCSC (or no CAD data)")
+def import_part(lcsc_id: str, out_dir: Path, fetch=easyeda.fetch_component, fetch_step=easyeda.fetch_step) -> dict:
+    comp = fetch(lcsc_id)
+    meta = easyeda.info(comp)
+    fp = easyeda.parse_footprint(comp)
 
-    ee_sym = EasyedaSymbolImporter(easyeda_cp_cad_data=data).get_symbol()
-    ks = convert_to_kicad(ee_sym)
-    ee_fp = EasyedaFootprintImporter(easyeda_cp_cad_data=data).get_footprint()
-    exporter = ExporterFootprintKicad(footprint=ee_fp)
-    kf = exporter.get_ki_footprint()
-
-    pkg_name = safe(kf.info.name)
-    dev_name = safe(ks.info.name or lcsc_id)
-    pkg, pads = build_package(kf, pkg_name)
-    # multi-unit parts (FPGAs, quad op-amps) keep their pins in sub-symbols, often with an empty main unit
-    units = [u for u in [ee_sym] + list(getattr(ee_sym, "sub_symbols", [])) if u.pins]
-    units = units or [ee_sym]
+    pkg_name = safe(fp["name"])
+    dev_name = safe(meta["name"] or lcsc_id)
+    pkg, pads = build_package(fp, pkg_name)
+    units = easyeda.symbol_units(comp)
     syms, gate_pins = [], []
     for k, unit in enumerate(units, 1):
         name = dev_name if len(units) == 1 else f"{dev_name}_{k}"
-        sym_u, pins_u = build_symbol(convert_to_kicad(unit), name)
+        sym_u, pins_u = build_symbol(unit, name)
         syms.append(sym_u)
         gate_pins.append(pins_u)
 
@@ -285,9 +199,9 @@ def import_part(lcsc_id: str, out_dir: Path, api: EasyedaApi) -> dict:
     if unmatched:
         raise RuntimeError(f"{lcsc_id}: symbol pins without pads: {unmatched}")
 
-    ds = ET.Element("deviceset", name=dev_name, prefix=ks.info.prefix or "U",
-                    uservalue="yes" if ks.info.prefix in ("R", "C", "L") else "no")
-    sub(ds, "description").text = f"{ks.info.description}\nLCSC: {lcsc_id}\n{ks.info.datasheet}"
+    ds = ET.Element("deviceset", name=dev_name, prefix=meta["prefix"],
+                    uservalue="yes" if meta["prefix"] in ("R", "C", "L") else "no")
+    sub(ds, "description").text = f"{meta['description']}\nLCSC: {lcsc_id}\n{meta['datasheet']}"
     gates = sub(ds, "gates")
     for k, sym_u in enumerate(syms, 1):
         # all units appear together on ADD, spaced 2 inch apart
@@ -305,8 +219,8 @@ def import_part(lcsc_id: str, out_dir: Path, api: EasyedaApi) -> dict:
             sub(connects, "connect", gate=f"G${k}", pin=pin, pad=" ".join(pads[number]))
     techs = sub(dev, "technologies")
     tech = sub(techs, "technology", name="")
-    for k, v in (("LCSC", lcsc_id), ("MPN", ks.info.mpn), ("MANUFACTURER", ks.info.manufacturer),
-                 ("DATASHEET", ks.info.datasheet)):
+    for k, v in (("LCSC", lcsc_id), ("MPN", meta["mpn"]), ("MANUFACTURER", meta["manufacturer"]),
+                 ("DATASHEET", meta["datasheet"])):
         if v:
             sub(tech, "attribute", name=k, value=v)
 
@@ -330,11 +244,10 @@ def import_part(lcsc_id: str, out_dir: Path, api: EasyedaApi) -> dict:
         tree.write(lib_path, encoding="utf-8", xml_declaration=True)
 
     result = {"id": lcsc_id, "name": dev_name, "package": pkg_name, "status": status,
-              "mpn": ks.info.mpn, "manufacturer": ks.info.manufacturer,
-              "description": ks.info.description, "step": None}
-    model = Easyeda3dModelImporter(easyeda_cp_cad_data=data, download_raw_3d_model=False).output
-    if model and model.uuid:
-        step = api.get_step_3d_model(uuid=model.uuid)
+              "mpn": meta["mpn"], "manufacturer": meta["manufacturer"],
+              "description": meta["description"], "step": None}
+    if fp["model"]:
+        step = fetch_step(fp["model"]["uuid"])
         if step:
             (out_dir / "3d").mkdir(exist_ok=True)
             (out_dir / "3d" / f"{pkg_name}.step").write_bytes(step)
@@ -350,7 +263,6 @@ def main() -> int:
     ids = args.ids or input("LCSC number(s), space separated: ").split()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    api = EasyedaApi()
     failed = 0
     for raw in ids:
         lcsc_id = raw.strip().upper()
@@ -359,7 +271,7 @@ def main() -> int:
             failed += 1
             continue
         try:
-            r = import_part(lcsc_id, out, api)
+            r = import_part(lcsc_id, out)
             print(f"{r['id']}: {r['name']} / {r['package']} - {r['status']}" + (f" + {r['step']}" if r['step'] else ""))
         except Exception as e:  # keep going with the other parts
             print(f"ERROR {e}")
