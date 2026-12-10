@@ -60,6 +60,7 @@ The add-in remembers this library after you save it once and uses it from then o
 3. **3D** button on a card: attach the 3D model. Save the model into `LCSC / CAD`;
    the library is saved for you.
 4. **Place** button: put the part into the open schematic.
+5. **✕** button (Library tab): delete a part. Click twice to confirm. It is removed from the local file and from the open `LCSC` library.
 
 ### Parts placed before their library update
 A schematic only sees the version of the `LCSC` library it loaded. A part imported in the same session

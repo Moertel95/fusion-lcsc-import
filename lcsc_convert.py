@@ -299,6 +299,36 @@ def list_parts(out_dir: Path) -> list[dict]:
     return parts
 
 
+def remove_part(out_dir: Path, name: str) -> str | None:
+    """Delete a device set from the staging library, plus its symbols/package when nothing else uses them.
+    Returns the removed package name (its STEP file is deleted too), or None."""
+    path = out_dir / LIB_NAME
+    tree = ET.parse(path)
+    lib = tree.getroot().find("drawing/library")
+    sets = lib.find("devicesets")
+    ds = next((d for d in sets if d.get("name") == name), None)
+    if ds is None:
+        raise RuntimeError(f"{name} is not in {LIB_NAME}")
+    sets.remove(ds)
+    used_syms = {g.get("symbol") for g in sets.iter("gate")}
+    used_pkgs = {d.get("package") for d in sets.iter("device")}
+    for g in ds.iter("gate"):
+        for sym in [x for x in lib.find("symbols") if x.get("name") == g.get("symbol")]:
+            if sym.get("name") not in used_syms:
+                lib.find("symbols").remove(sym)
+    removed_pkg = None
+    for dev in ds.iter("device"):
+        pkg = dev.get("package")
+        if pkg and pkg not in used_pkgs:
+            for x in [x for x in lib.find("packages") if x.get("name") == pkg]:
+                lib.find("packages").remove(x)
+            (out_dir / "3d" / f"{pkg}.step").unlink(missing_ok=True)
+            removed_pkg = pkg
+    ET.indent(tree)
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+    return removed_pkg
+
+
 def single_package_lbr(out_dir: Path, pkg_name: str) -> Path:
     """Copy of the staging library holding only one package - input for Fusion's 3D package generator."""
     tree = ET.parse(out_dir / LIB_NAME)

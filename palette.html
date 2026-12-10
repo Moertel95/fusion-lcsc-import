@@ -65,6 +65,7 @@
   .place { margin-left: 4px; background: transparent; border: 1px solid var(--line); color: var(--text); border-radius: 5px;
            padding: 3px 9px; font-size: 11px; cursor: pointer; }
   .place:hover { border-color: var(--accent); color: var(--accent2); }
+  .del:hover, .del.armed { border-color: var(--err); color: var(--err); }
   .errtxt { color: var(--err); font-size: 12px; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
   .empty { text-align: center; color: var(--muted); margin-top: 40px; line-height: 1.6; }
   .empty b { display: block; font-size: 28px; color: var(--line); }
@@ -127,7 +128,7 @@
       <span class="id" data-url="${esc(p.id)}" title="Open on lcsc.com">${esc(p.id)}</span></div>
       <div class="meta">${esc([p.manufacturer, p.mpn].filter(Boolean).join(" · ") || "—")}</div>
       <div class="meta">${esc(p.package)}</div>
-      <div class="badges">${badges}${p.step ? `<button class="place" data-pkg="${esc(p.package)}" title="Attach STEP model to the footprint">3D</button>` : ""}<button class="place" data-name="${esc(p.name)}">Place</button></div>
+      <div class="badges">${badges}${p.step ? `<button class="place" data-pkg="${esc(p.package)}" title="Attach STEP model to the footprint">3D</button>` : ""}<button class="place" data-name="${esc(p.name)}">Place</button>${isLib ? `<button class="place del" data-del="${esc(p.name)}" title="Delete from library">✕</button>` : ""}</div>
       ${p.cloud === false ? `<div class="errtxt">${esc(p.cloudMsg)}</div>` : ""}
       ${p.placed === false ? `<div class="errtxt">${esc(p.placeMsg)}</div>` : ""}</div>`;
   }
@@ -178,6 +179,21 @@
   $("main").onclick = e => {
     const t = e.target;
     if (t.dataset.name) send("place", { name: t.dataset.name }).then(r => toast(r.error || r.msg));
+    if (t.dataset.del) {
+      // two clicks: first arms the button, second (within 3 s) deletes - no blocking confirm() dialogs
+      if (!t.classList.contains("armed")) {
+        t.classList.add("armed"); t.textContent = "Delete?";
+        setTimeout(() => { t.classList.remove("armed"); t.textContent = "✕"; }, 3000);
+        return;
+      }
+      t.disabled = true;
+      setTimeout(() => send("delete", { name: t.dataset.del }).then(r => {
+        toast(r.error || r.msg);
+        recent = recent.filter(p => p.name !== t.dataset.del);
+        refreshLibrary();
+      }), 50);
+      return;
+    }
     if (t.dataset.pkg) { toast("Building 3D package…"); setTimeout(() => send("attach3d", { package: t.dataset.pkg }).then(r => toast(r.error || r.msg)), 50); }
     if (t.dataset.url) send("open_url", { url: `https://www.lcsc.com/product-detail/${t.dataset.url}.html` });
     if (t.dataset.try) { $("ids").value = t.dataset.try; doImport(); }

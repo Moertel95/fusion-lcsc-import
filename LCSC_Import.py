@@ -183,6 +183,33 @@ def push_to_cloud(results):
     return None if ok else f"Copy to cloud library failed: {msgs or 'missing ' + ', '.join(missing)}"
 
 
+def delete_part(name):
+    """Remove a part from the staging file and, if the cloud library is open, from it too."""
+    import adsk.electron
+    _conv().remove_part(OUT_DIR, name)
+    app = _app()
+    prev = app.activeDocument
+    doc = cloud_lib_doc(activate=False)
+    if not doc or doc is True:
+        return "Deleted locally (open the LCSC library to delete it there too)"
+    doc.activate()
+    lib = adsk.electron.Library.cast(app.activeProduct)
+    if has_devset(lib, name):
+        # shortcut: only the device is removed from the cloud; its footprint and 3D model stay
+        # (another part may share them) - remove those in the library editor if unused
+        ok, msg = run_eagle(lib, ["SET CONFIRM YES;", f"REMOVE '{name}.dev';"])
+        if has_devset(lib, name):
+            log3d(f"delete {name}: {msg}")
+            if prev and prev.isValid:
+                prev.activate()
+            return f"Deleted locally, but not from the LCSC library: {msg or 'Fusion refused'}"
+        doc.save("LCSC Import: removed " + name)
+        _pushed.discard(name)
+    if prev and prev.isValid:
+        prev.activate()
+    return "Deleted"
+
+
 def log3d(msg):
     with open(OUT_DIR / "attach3d.log", "a", encoding="utf-8") as fh:
         fh.write(msg + "\n")
@@ -327,6 +354,8 @@ class PaletteHandler(adsk.core.HTMLEventHandler):
                 args.returnData = json.dumps({"ok": ok, "msg": msg})
             elif args.action == "diag":
                 args.returnData = json.dumps({"msg": dump_api()})
+            elif args.action == "delete":
+                args.returnData = json.dumps({"msg": delete_part(data["name"])})
             elif args.action == "check_update":
                 here, latest = check_update()
                 args.returnData = json.dumps({"installed": ".".join(map(str, here)),
