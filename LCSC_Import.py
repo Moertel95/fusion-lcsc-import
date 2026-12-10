@@ -254,6 +254,41 @@ def dump_api():
     return f"Saved {path.name}"
 
 
+REPO = "Moertel95/fusion-lcsc-import"
+
+
+def _version(manifest_text):
+    v = json.loads(manifest_text)["version"]
+    return tuple(int(x) for x in v.split("."))
+
+
+def check_update():
+    """(installed, latest) versions from the manifest here and on GitHub."""
+    import easyeda  # reuses its HTTPS helper (bundled certificates)
+    here = _version((HERE / "LCSC_Import.manifest").read_text(encoding="utf-8"))
+    remote = easyeda._get(f"https://raw.githubusercontent.com/{REPO}/main/LCSC_Import.manifest").decode("utf-8")
+    return here, _version(remote)
+
+
+def install_update():
+    """Download main.zip from GitHub and overwrite the add-in files; library/ (user data) is never touched."""
+    import io
+    import zipfile
+    import easyeda
+    data = easyeda._get(f"https://codeload.github.com/{REPO}/zip/refs/heads/main")
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        root = z.namelist()[0].split("/")[0] + "/"
+        for name in z.namelist():
+            rel = name[len(root):]
+            if not rel or rel.endswith("/") or rel.startswith(("library/", ".git")):
+                continue
+            target = (HERE / rel).resolve()
+            if HERE.resolve() not in target.parents:  # zip-slip guard
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(z.read(name))
+
+
 def open_folder(path):
     path.mkdir(exist_ok=True)
     os.startfile(str(path)) if sys.platform == "win32" else os.system(f'open "{path}"')
@@ -291,6 +326,14 @@ class PaletteHandler(adsk.core.HTMLEventHandler):
                 args.returnData = json.dumps({"ok": ok, "msg": msg})
             elif args.action == "diag":
                 args.returnData = json.dumps({"msg": dump_api()})
+            elif args.action == "check_update":
+                here, latest = check_update()
+                args.returnData = json.dumps({"installed": ".".join(map(str, here)),
+                                              "latest": ".".join(map(str, latest)),
+                                              "available": latest > here})
+            elif args.action == "install_update":
+                install_update()
+                args.returnData = json.dumps({"msg": "Updated - restart the add-in (Shift+S > Stop > Run)"})
             elif args.action == "open_folder":
                 open_folder(OUT_DIR)
                 args.returnData = "{}"

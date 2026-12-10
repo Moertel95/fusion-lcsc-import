@@ -16,6 +16,9 @@
   .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
   .logo { width: 30px; height: 30px; border-radius: 7px; background: var(--accent); display: grid; place-items: center;
           font-weight: 700; font-size: 12px; box-shadow: 0 0 14px rgba(6,150,215,.5); }
+  .upd { margin-left: auto; background: var(--ok); color: #fff; border: 0; border-radius: 5px; padding: 4px 10px;
+         font-size: 11px; font-weight: 700; cursor: pointer; animation: in .3s; }
+  .upd:disabled { opacity: .6; cursor: wait; }
   .brand h1 { font-size: 15px; margin: 0; letter-spacing: .3px; }
   .brand small { color: var(--muted); display: block; font-size: 11px; }
   .search { display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
@@ -77,7 +80,8 @@
 <header>
   <div class="brand">
     <div class="logo">LC</div>
-    <div><h1>LCSC Import</h1><small>Symbol · Footprint · 3D model</small></div>
+    <div><h1>LCSC Import</h1><small>Symbol · Footprint · 3D model <span id="ver"></span></small></div>
+    <button id="upd" class="upd" hidden>Update</button>
   </div>
   <div class="search">
     <input id="ids" placeholder="C2040  C25804" autofocus spellcheck="false">
@@ -178,11 +182,24 @@
     if (t.dataset.url) send("open_url", { url: `https://www.lcsc.com/product-detail/${t.dataset.url}.html` });
     if (t.dataset.try) { $("ids").value = t.dataset.try; doImport(); }
   };
+  function checkUpdate() {
+    send("check_update").then(r => {
+      if (r.installed) $("ver").textContent = "· v" + r.installed;
+      if (r.available) { const b = $("upd"); b.hidden = false; b.title = "v" + r.latest + " is available on GitHub"; }
+    }).catch(() => {});
+  }
+  $("upd").onclick = () => {
+    const b = $("upd"); b.disabled = true; b.textContent = "Updating…";
+    setTimeout(() => send("install_update").then(r => { toast(r.error || r.msg); b.textContent = r.error ? "Update" : "Restart add-in"; b.disabled = !!r.msg; }), 50);
+  };
   window.fusionJavaScriptHandler = { handle: () => "OK" };
   render();
   // adsk bridge is injected after load in some Fusion builds
   (function waitBridge(n) {
-    if (window.adsk && adsk.fusionSendData) refreshLibrary().catch(() => {});
+    if (window.adsk && adsk.fusionSendData) {
+      refreshLibrary().catch(() => {});
+      setTimeout(checkUpdate, 1500);  // after the palette is drawn: the request briefly blocks Fusion
+    }
     else if (n > 0) setTimeout(() => waitBridge(n - 1), 200);
   })(25);
 </script>

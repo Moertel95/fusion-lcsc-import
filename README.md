@@ -24,6 +24,10 @@ Type `C2040`, press **Import**, and the part is in your library and (optionally)
 The **LCSC Import** palette docks on the right. If you close it, reopen it from **Utilities → Add-Ins → LCSC Import**.
 No Python install is needed; dependencies are bundled in `lib/`.
 
+## Updates
+The palette checks GitHub on start. When a new version is out, a green **Update** button appears next to the title:
+click it, then restart the add-in (**Shift+S** → Stop → Run). Your `library/` folder is never touched.
+
 ## One-time setup: the LCSC library in Fusion
 The add-in keeps all parts in one cloud library named **LCSC**. Fusion stores 3D models in the cloud,
 so this library has to live in your Fusion project.
