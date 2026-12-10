@@ -207,7 +207,8 @@ def attach_3d(pkg):
         return False, "Open your LCSC library in Fusion (Data panel) and press 3D again"
     lbr = _conv().single_package_lbr(OUT_DIR, pkg)
     log3d(f"=== {pkg}  docs before: {[d.name for d in app.documents]}")
-    out = app.executeTextCommand(f"Electron.Create3DPackage {lbr.as_posix()}")
+    arg = lbr.as_posix()
+    out = app.executeTextCommand(f'Electron.Create3DPackage "{arg}"' if " " in arg else f"Electron.Create3DPackage {arg}")
     log3d(f"Create3DPackage -> {out!r}; active={app.activeDocument.name} product={type(app.activeProduct).__name__}")
     design = adsk.fusion.Design.cast(app.activeProduct)
     if not design:

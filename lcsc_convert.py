@@ -310,7 +310,9 @@ def single_package_lbr(out_dir: Path, pkg_name: str) -> Path:
                 node.remove(child)
     if not len(lib.find("packages")):
         raise RuntimeError(f"package {pkg_name} not in {LIB_NAME}")
-    path = out_dir / "tmp" / f"{pkg_name}.lbr"
+    # Electron.Create3DPackage takes the path unquoted: keep it free of spaces (e.g. "OneDrive/Рабочий стол")
+    import tempfile
+    path = Path(tempfile.gettempdir()) / "lcsc_import" / f"{pkg_name}.lbr"
     path.parent.mkdir(exist_ok=True)
     tree.write(path, encoding="utf-8", xml_declaration=True)
     return path
