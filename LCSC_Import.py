@@ -163,9 +163,9 @@ def push_to_cloud(results):
     if not doc:
         return "Open your LCSC library in Fusion (Data panel), then import again"
     lib = adsk.electron.Library.cast(app.activeProduct)
-    # unchanged parts already in the cloud stay untouched so their 3D binding survives
-    devices = [r["name"] for r in results
-               if r["status"] != "unchanged" or not has_devset(lib, r["name"])]
+    # parts already in the cloud are never overwritten: Fusion would ask to replace each one,
+    # and the replaced device loses its 3D binding
+    devices = [r["name"] for r in results if not has_devset(lib, r["name"])]
     if not devices:
         if prev and prev.isValid:
             prev.activate()
